@@ -5,9 +5,11 @@ from datetime import datetime, timezone
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.exceptions import InvalidTag
 
 DB_FILE = "pwmanager.db"
 ITERATIONS = 200000
+CANARY_TEXT = "pwmanager-canary"
 
 
 def init_db():
@@ -51,13 +53,13 @@ def derive_key(master_password, salt):
         salt=salt,
         iterations=ITERATIONS,
     )
-    return kdf.derive(master_password.encode())
+    return kdf.derive(master_password.encode("utf-8"))
 
 
 def encrypt(key, plaintext):
     aesgcm = AESGCM(key)
     nonce = os.urandom(12)
-    ciphertext = aesgcm.encrypt(nonce, plaintext.encode(), None)
+    ciphertext = aesgcm.encrypt(nonce, plaintext.encode("utf-8"), None)
     return nonce + ciphertext
 
 
@@ -65,7 +67,24 @@ def decrypt(key, blob):
     aesgcm = AESGCM(key)
     nonce = blob[:12]
     ciphertext = blob[12:]
-    return aesgcm.decrypt(nonce, ciphertext, None).decode()
+    return aesgcm.decrypt(nonce, ciphertext, None).decode("utf-8")
+
+
+def check_master_password(conn, key):
+    c = conn.cursor()
+    c.execute("SELECT value FROM meta WHERE key = 'canary'")
+    row = c.fetchone()
+    if row is None:
+        c.execute(
+            "INSERT INTO meta (key, value) VALUES ('canary', ?)",
+            (encrypt(key, CANARY_TEXT),),
+        )
+        conn.commit()
+        return True
+    try:
+        return decrypt(key, row[0]) == CANARY_TEXT
+    except InvalidTag:
+        return False
 
 
 def now():
@@ -139,6 +158,10 @@ def main():
     salt = get_salt(conn)
     key = derive_key(master_password, salt)
 
+    if not check_master_password(conn, key):
+        print("Master password incorect. Operatiunea a fost oprita.")
+        return
+
     if command == "-add" and len(rest) == 3:
         cmd_add(conn, key, rest[0], rest[1], rest[2])
     elif command == "-get" and len(rest) == 1:
@@ -153,3 +176,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
