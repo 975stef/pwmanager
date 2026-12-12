@@ -1,5 +1,7 @@
 import os
+import sys
 import sqlite3
+from datetime import datetime, timezone
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -66,20 +68,88 @@ def decrypt(key, blob):
     return aesgcm.decrypt(nonce, ciphertext, None).decode()
 
 
-if __name__ == "__main__":
-    conn = init_db()
-    salt = get_salt(conn)
-    key = derive_key("parolamea", salt)
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    blob = encrypt(key, "Pass123")
+
+def cmd_add(conn, key, website, username, password):
     c = conn.cursor()
-    c.execute(
-        "INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?)",
-        ("gmail.com", "stefan", blob, "2026-12-12", "2026-12-12"),
-    )
+    blob = encrypt(key, password)
+    timestamp = now()
+    c.execute("SELECT created_at FROM entries WHERE website = ?", (website,))
+    row = c.fetchone()
+    if row is None:
+        c.execute(
+            "INSERT INTO entries VALUES (?, ?, ?, ?, ?)",
+            (website, username, blob, timestamp, timestamp),
+        )
+        print("Adaugat:", website)
+    else:
+        c.execute(
+            "UPDATE entries SET username = ?, password = ?, updated_at = ? WHERE website = ?",
+            (username, blob, timestamp, website),
+        )
+        print("Actualizat:", website)
     conn.commit()
 
-    c.execute("SELECT username, password FROM entries WHERE website = 'gmail.com'")
-    user, stored = c.fetchone()
-    print("in baza de date:", stored.hex())
-    print("decriptat      :", user, decrypt(key, stored))
+
+def cmd_get(conn, key, website):
+    c = conn.cursor()
+    c.execute("SELECT username, password FROM entries WHERE website = ?", (website,))
+    row = c.fetchone()
+    if row is None:
+        print("Nu exista nicio intrare pentru", website)
+        return
+    username, blob = row
+    print(username, decrypt(key, blob))
+
+
+def cmd_remove(conn, website):
+    c = conn.cursor()
+    c.execute("DELETE FROM entries WHERE website = ?", (website,))
+    conn.commit()
+    if c.rowcount == 0:
+        print("Nu exista nicio intrare pentru", website)
+    else:
+        print("Sters:", website)
+
+
+def cmd_list(conn):
+    c = conn.cursor()
+    c.execute("SELECT website, username FROM entries ORDER BY website")
+    rows = c.fetchall()
+    if not rows:
+        print("Vaultul este gol.")
+        return
+    for website, username in rows:
+        print(website, username)
+
+
+def main():
+    args = sys.argv[1:]
+    if len(args) < 2:
+        print("Utilizare: python3 pwmanager.py <master_password> -add|-get|-remove|-list [...]")
+        return
+
+    master_password = args[0]
+    command = args[1]
+    rest = args[2:]
+
+    conn = init_db()
+    salt = get_salt(conn)
+    key = derive_key(master_password, salt)
+
+    if command == "-add" and len(rest) == 3:
+        cmd_add(conn, key, rest[0], rest[1], rest[2])
+    elif command == "-get" and len(rest) == 1:
+        cmd_get(conn, key, rest[0])
+    elif command == "-remove" and len(rest) == 1:
+        cmd_remove(conn, rest[0])
+    elif command == "-list" and len(rest) == 0:
+        cmd_list(conn)
+    else:
+        print("Comanda invalida.")
+
+
+if __name__ == "__main__":
+    main()
